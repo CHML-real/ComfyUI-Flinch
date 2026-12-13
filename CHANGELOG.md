@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0] - 2026-12-13
+
+### Added
+- Regional density guidance: optional `region` MASK and `outside_quantile` on Flinch Density
+  Guidance; pixel masks are mapped to video latents following causal VAE frame grouping.
+- Flinch Detail (simple): preset front end with optional region.
+- Flinch Compare (side by side) for A/B playback.
+- Run records: `settings` string output with `settings_id`, JSON logs in `output/flinch_logs/`
+  with the predicted log-density shift per region.
+- Example workflow `workflows/wan22_ti2v5b_flinch_ab_api.json`.
+
+### Changed
+- Flinch Density Guidance now returns `(sampler, settings)`; new inputs are optional so 0.1.x
+  workflows still validate.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed

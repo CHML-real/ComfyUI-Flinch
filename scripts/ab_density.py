@@ -36,7 +36,7 @@ def workflow(a: argparse.Namespace, seed: int, variant: dict, prefix: str) -> di
         "inputs": {
             "sampler": ["10", 0], "quantile": variant["quantile"], "scale": a.scale,
             "strength": variant.get("strength", 1.0), "sigma_start": 0.97, "sigma_stop": 0.3775,
-            "per_frame": variant.get("per_frame", False), "normalize_noise": False,
+            "per_frame": variant.get("per_frame", False), "normalize_noise": False, "save_log": True,
         },
     }
     if variant.get("prior") is not None:

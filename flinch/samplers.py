@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import torch
@@ -25,7 +25,9 @@ from .density import (
     guided_denoised,
     normalize_noise_norm,
     projected_noise,
+    quantile_offset,
 )
+from .region import region_weights
 from .safety import check_flow_model, find_stateful_patches
 
 SamplerFn = Callable[..., torch.Tensor]
@@ -65,16 +67,34 @@ def effective_mask(model: Any, sigma: torch.Tensor, extra_args: dict) -> torch.T
                                          "sigmas": getattr(model, "sigmas", None)})
 
 
+@dataclass
+class Zone:
+    """One guidance region: a config and optional latent weights (None = everywhere)."""
+
+    cfg: GuidanceConfig
+    weights: torch.Tensor | None = None
+
+
+def _combine(a: torch.Tensor | None, b: torch.Tensor | None, like: torch.Tensor) -> torch.Tensor | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a.to(like.device) * b.to(like.device)
+
+
 class GuidedModel:
     """Proxy for the sampler's model that returns guided denoised predictions.
 
     Attribute access is delegated so samplers that inspect
     ``model.inner_model.inner_model.model_sampling`` keep working.
+    With several zones, each gets its own eta over its own weighted norm and dimension,
+    so the log-density of every region moves by its own target.
     """
 
-    def __init__(self, inner: Any, cfg: GuidanceConfig, log: GuidanceLog | None = None):
+    def __init__(self, inner: Any, zones: list[Zone] | GuidanceConfig, log: GuidanceLog | None = None):
         self._inner = inner
-        self._cfg = cfg
+        self._zones = [Zone(zones)] if isinstance(zones, GuidanceConfig) else list(zones)
         self._log = log
 
     def __getattr__(self, name: str) -> Any:
@@ -83,32 +103,105 @@ class GuidedModel:
     def __call__(self, x: torch.Tensor, sigma: torch.Tensor, **kwargs: Any) -> torch.Tensor:
         x0 = self._inner(x, sigma, **kwargs)
         s = float(sigma.reshape(-1)[0])
-        if self._cfg.z == 0.0 or not self._cfg.active(s) or s <= 0.0 or s >= 1.0:
+        live = [z for z in self._zones if z.cfg.z != 0.0 and z.cfg.active(s)]
+        if not live or s <= 0.0 or s >= 1.0:
             return x0
-        mask = effective_mask(self._inner, sigma, kwargs)
+        dmask = effective_mask(self._inner, sigma, kwargs)
         eps = eps_hat(x, x0, sigma)
-        eta, norm2, dim = compute_eta(self._cfg, eps, mask)
-        if self._log is not None:
-            self._log.add(StepStats(s, eta, norm2, dim))
-        return guided_denoised(x, x0, sigma, eta, eps, mask)
+        out = x0
+        for zone in live:
+            w = _combine(zone.weights, dmask, x)
+            eta, norm2, dim = compute_eta(zone.cfg, eps, w)
+            if self._log is not None:
+                self._log.add(StepStats(s, eta, norm2, dim))
+            if w is None and len(live) == 1:
+                return guided_denoised(x, x0, sigma, eta, eps, None)
+            out = out - (x0 - guided_denoised(x, x0, sigma, eta, eps, w))
+        return out
 
 
 def wrap_with_density_guidance(
     base: SamplerFn,
-    cfg: GuidanceConfig,
+    cfg: GuidanceConfig | list[Zone],
     normalize_noise: bool = False,
     log: GuidanceLog | None = None,
+    region: torch.Tensor | None = None,
+    outside: GuidanceConfig | None = None,
+    on_finish: Callable[[dict[str, Any]], None] | None = None,
 ) -> SamplerFn:
-    """Return a sampler function that runs ``base`` on a :class:`GuidedModel`."""
+    """Return a sampler function that runs ``base`` on a :class:`GuidedModel`.
+
+    ``region`` is a pixel-space MASK; ``cfg`` applies inside it and ``outside``
+    (default: no guidance) outside it. ``on_finish`` receives a run summary.
+    """
 
     def guided(model, x, sigmas, extra_args=None, callback=None, disable=None, **kwargs):
         check_flow_model(model)
         if normalize_noise and len(sigmas) > 1 and float(sigmas[0]) >= 0.999:
             x = normalize_noise_norm(x)
-        return base(GuidedModel(model, cfg, log), x, sigmas, extra_args=extra_args,
-                    callback=callback, disable=disable, **kwargs)
+        if isinstance(cfg, list):
+            zones = cfg
+        elif region is None:
+            zones = [Zone(cfg)]
+        else:
+            w = region_weights(region, tuple(x.shape)).to(x.device)
+            zones = [Zone(cfg, w)]
+            if outside is not None:
+                zones.append(Zone(outside, 1.0 - w))
+        run_log = log if log is not None else (GuidanceLog() if on_finish else None)
+        out = base(GuidedModel(model, zones, run_log), x, sigmas, extra_args=extra_args,
+                   callback=callback, disable=disable, **kwargs)
+        if on_finish is not None:
+            on_finish(run_summary(zones, tuple(x.shape), sigmas, run_log))
+        return out
 
     return guided
+
+
+def _lam(s: float) -> float:
+    return 2.0 * math.log((1.0 - s) / s)
+
+
+def predicted_shift(zone: Zone, x_shape: tuple[int, ...], sigmas: torch.Tensor) -> dict[str, float]:
+    """Continuous-time log-density change of one zone: 0.5 * Q * (lambda_stop - lambda_start).
+
+    Exact for the guided ODE (verified on an analytic Gaussian flow); the realised value
+    differs by discretization error. Per-element value is comparable across latent sizes.
+    """
+    cfg = zone.cfg
+    s_hi = min(cfg.sigma_start, float(sigmas[0]), 1.0 - 1e-6)
+    pos = [float(v) for v in sigmas if float(v) > 0]
+    s_lo = max(cfg.sigma_stop, min(pos) if pos else cfg.sigma_stop, 1e-6)
+    if cfg.z == 0.0 or s_lo >= s_hi:
+        return {"delta_logp": 0.0, "delta_logp_per_element": 0.0, "delta_logp_in_sd": 0.0, "dim": 0.0}
+    n = math.prod(x_shape[1:])
+    if zone.weights is not None:
+        frac = float(zone.weights.float().mean())
+        n = n * frac
+    dim = torch.tensor([max(n, 1.0)])
+    q = float(quantile_offset(cfg, dim))
+    delta = 0.5 * q * (_lam(s_lo) - _lam(s_hi))
+    return {
+        "delta_logp": delta,
+        "delta_logp_per_element": delta / float(dim),
+        "delta_logp_in_sd": delta / math.sqrt(float(dim) / 2.0),
+        "dim": float(dim),
+    }
+
+
+def run_summary(zones: list[Zone], x_shape: tuple[int, ...], sigmas: torch.Tensor,
+                log: GuidanceLog | None) -> dict[str, Any]:
+    return {
+        "latent_shape": list(x_shape),
+        "sigmas": [round(float(v), 6) for v in sigmas],
+        "zones": [
+            {"config": asdict(z.cfg), "region": z.weights is not None,
+             "region_fraction": None if z.weights is None else float(z.weights.float().mean()),
+             "predicted": predicted_shift(z, x_shape, sigmas)}
+            for z in zones
+        ],
+        "steps": [] if log is None else log.steps,
+    }
 
 
 @dataclass(frozen=True)

@@ -76,7 +76,7 @@ def _run(sampler, mask=None, model_options=None):
 def _dg(base_name, q, **kw):
     node = flinch_nodes.FlinchDensityGuidance()
     args = dict(quantile=q, scale="image_equivalent", strength=1.0, sigma_start=0.97, sigma_stop=0.3775,
-                per_frame=False, normalize_noise=False)
+                per_frame=False, normalize_noise=False, save_log=False)
     args.update(kw)
     return node.build(comfy.samplers.sampler_object(base_name), **args)[0]
 
@@ -139,3 +139,61 @@ def test_prior_guidance_node_is_neutral_at_half_and_changes_result_otherwise():
     assert torch.equal(ref, same) and calls == calls_ref
     other, _ = _run(node.build(comfy.samplers.sampler_object("euler"), 0.8, "paper_exact")[0])
     assert not torch.equal(ref, other)
+
+
+def test_region_and_simple_node_and_run_log(tmp_path, monkeypatch):
+    import json
+
+    import folder_paths
+
+    monkeypatch.setattr(folder_paths, "get_output_directory", lambda: str(tmp_path))
+    region = torch.zeros(9, 128, 128)  # 9 pixel frames -> 3 latent frames
+    region[..., :64] = 1.0
+    ref, calls_ref = _run(comfy.samplers.sampler_object("euler"))
+    sampler, settings = flinch_nodes.FlinchDetail().build(
+        comfy.samplers.sampler_object("euler"), "texture++ (provisional)", save_log=True, region=region)
+    out, calls = _run(sampler)
+    assert calls == calls_ref
+    assert torch.equal(out[..., 8:], ref[..., 8:])
+    assert not torch.equal(out[..., :8], ref[..., :8])
+    meta = json.loads(settings)
+    logs = list((tmp_path / "flinch_logs").glob("*.json"))
+    assert len(logs) == 1 and meta["settings_id"] in logs[0].name
+    record = json.loads(logs[0].read_text())
+    assert record["run"]["zones"][0]["region"] is True
+    assert record["run"]["zones"][0]["predicted"]["delta_logp_per_element"] < 0
+
+
+def test_simple_node_off_is_identical():
+    ref, _ = _run(comfy.samplers.sampler_object("dpmpp_2m"))
+    sampler, _ = flinch_nodes.FlinchDetail().build(comfy.samplers.sampler_object("dpmpp_2m"), "off",
+                                                   save_log=False)
+    out, _ = _run(sampler)
+    assert torch.equal(ref, out)
+
+
+def test_compare_node_stacks_frames_with_labels():
+    a = torch.rand(5, 32, 48, 3)
+    b = torch.rand(7, 16, 24, 3)
+    (img,) = flinch_nodes.FlinchCompare().build(a, b, "baseline", "flinch", "horizontal")
+    assert img.shape == (5, 32 + 28, 48 * 2 + 4, 3)
+    (img,) = flinch_nodes.FlinchCompare().build(a, b, "a", "b", "vertical")
+    assert img.shape == (5, (32 + 28) * 2 + 4, 48, 3)
+
+
+def test_example_workflow_uses_valid_flinch_inputs():
+    import json
+
+    wf = json.loads(open(os.path.join(REPO, "workflows", "wan22_ti2v5b_flinch_ab_api.json")).read())
+    for node in wf.values():
+        cls = flinch_nodes.NODE_CLASS_MAPPINGS.get(node["class_type"])
+        if cls is None:
+            continue
+        spec = cls.INPUT_TYPES()
+        known = set(spec["required"]) | set(spec.get("optional", {}))
+        assert set(node["inputs"]) <= known
+        assert set(spec["required"]) <= set(node["inputs"])
+        for name, value in node["inputs"].items():
+            choices = (spec["required"].get(name) or spec.get("optional", {}).get(name))[0]
+            if isinstance(choices, list):
+                assert value in choices

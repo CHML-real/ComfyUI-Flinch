@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import json
+import os
+import time
+from dataclasses import asdict
 
 from .flinch.density import D_REF, SIGMA_LOGSNR_1, GuidanceConfig, prior_guidance_factor
 from .flinch.samplers import (
@@ -13,6 +18,15 @@ from .flinch.samplers import (
 )
 
 _CATEGORY = "sampling/custom_sampling/flinch"
+_VERSION = "0.2.0"
+
+#: Starting points for the A/B experiment (verification.md E6); not validated on video yet.
+PRESETS = {
+    "off": 0.5,
+    "texture+ (provisional)": 0.4,
+    "texture++ (provisional)": 0.3,
+    "smoother (provisional)": 0.6,
+}
 
 _DETAIL_TIP = (
     "Below 0.5 = lower log-density = more detail. Above 0.5 = smoother. "
@@ -49,26 +63,149 @@ def _config(quantile, scale, strength, sigma_start, sigma_stop, per_frame) -> Gu
                           per_frame=per_frame, d_ref=D_REF)
 
 
+def _settings(node: str, payload: dict) -> str:
+    """Stable JSON of the node settings plus a short hash to name and find runs."""
+    body = {"flinch": _VERSION, "node": node, **payload}
+    text = json.dumps(body, sort_keys=True, default=str)
+    body["settings_id"] = hashlib.sha1(text.encode()).hexdigest()[:10]
+    return json.dumps(body, sort_keys=True, default=str)
+
+
+def _log_writer(settings: str):
+    """Return an ``on_finish`` callback that writes a JSON run record to output/flinch_logs."""
+
+    def write(summary: dict) -> None:
+        meta = json.loads(settings)
+        record = {"settings": meta, "run": summary,
+                  "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        for zone in summary["zones"]:
+            p = zone["predicted"]
+            print(f"[Flinch] {meta['settings_id']}: predicted log-density shift "
+                  f"{p['delta_logp_per_element']:+.5f} per element ({p['delta_logp_in_sd']:+.1f} sd)"
+                  + (" in region" if zone["region"] else ""))
+        try:
+            import folder_paths
+
+            root = folder_paths.get_output_directory()
+        except Exception:  # noqa: BLE001 - outside ComfyUI
+            return
+        folder = os.path.join(root, "flinch_logs")
+        os.makedirs(folder, exist_ok=True)
+        name = time.strftime("%Y%m%d-%H%M%S") + f"_{meta['settings_id']}.json"
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=1)
+
+    return write
+
+
+def _wrap_sampler(sampler, fn):
+    import comfy.samplers
+
+    return comfy.samplers.KSAMPLER(fn, extra_options=dict(sampler.extra_options),
+                                   inpaint_options=dict(sampler.inpaint_options))
+
+
+_REGION_INPUTS = {
+    "region": ("MASK", {"tooltip": "Guide only inside this mask (pixel space; one frame or one per "
+                                   "frame). Outside follows outside_quantile."}),
+    "outside_quantile": ("FLOAT", {"default": 0.5, "min": 0.01, "max": 0.99, "step": 0.01,
+                                   "tooltip": "Guidance outside the region. 0.5 = untouched."}),
+}
+
+
 class FlinchDensityGuidance:
     """Wrap any SAMPLER with deterministic Density Guidance. No extra model calls."""
 
     CATEGORY = _CATEGORY
-    RETURN_TYPES = ("SAMPLER",)
+    RETURN_TYPES = ("SAMPLER", "STRING")
+    RETURN_NAMES = ("sampler", "settings")
     FUNCTION = "build"
     DESCRIPTION = ("Controls the amount of detail by steering the sample's log-density "
-                   "(Karczewski et al., ICML 2025). Works with any ODE sampler; no extra cost.")
+                   "(Karczewski et al., ICML 2025). Works with any ODE sampler; no extra model calls. "
+                   "Optional region mask: guide one area and leave the rest untouched (or smooth it).")
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"sampler": ("SAMPLER",), **_guidance_inputs()}}
+        return {
+            "required": {"sampler": ("SAMPLER",), **_guidance_inputs()},
+            # optional so that 0.1.x workflows still validate
+            "optional": {"save_log": ("BOOLEAN", {"default": True,
+                                                  "tooltip": "Write a JSON run record to output/flinch_logs."}),
+                         **_REGION_INPUTS},
+        }
 
-    def build(self, sampler, quantile, scale, strength, sigma_start, sigma_stop, per_frame, normalize_noise):
-        import comfy.samplers
-
+    def build(self, sampler, quantile, scale, strength, sigma_start, sigma_stop, per_frame, normalize_noise,
+              save_log=True, region=None, outside_quantile=0.5):
         cfg = _config(quantile, scale, strength, sigma_start, sigma_stop, per_frame)
-        fn = wrap_with_density_guidance(sampler.sampler_function, cfg, normalize_noise=normalize_noise)
-        return (comfy.samplers.KSAMPLER(fn, extra_options=dict(sampler.extra_options),
-                                        inpaint_options=dict(sampler.inpaint_options)),)
+        outside = None
+        if region is not None and outside_quantile != 0.5:
+            outside = _config(outside_quantile, scale, strength, sigma_start, sigma_stop, per_frame)
+        settings = _settings("FlinchDensityGuidance", {
+            "base_sampler": getattr(sampler.sampler_function, "__name__", "custom"),
+            "config": asdict(cfg), "normalize_noise": normalize_noise,
+            "region": None if region is None else list(region.shape),
+            "outside_quantile": outside_quantile if region is not None else None,
+        })
+        fn = wrap_with_density_guidance(sampler.sampler_function, cfg, normalize_noise=normalize_noise,
+                                        region=region, outside=outside,
+                                        on_finish=_log_writer(settings) if save_log else None)
+        return (_wrap_sampler(sampler, fn), settings)
+
+
+class FlinchDetail:
+    """One-knob front end: pick a preset, optionally a region. Same engine as Density Guidance."""
+
+    CATEGORY = _CATEGORY
+    RETURN_TYPES = ("SAMPLER", "STRING")
+    RETURN_NAMES = ("sampler", "settings")
+    FUNCTION = "build"
+    DESCRIPTION = ("Simple detail control for flow-matching video models. 'off' reproduces the input "
+                   "sampler exactly. Presets are starting points, not yet validated on video.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "sampler": ("SAMPLER",),
+                "preset": (list(PRESETS), {"default": "texture+ (provisional)"}),
+                "save_log": ("BOOLEAN", {"default": True}),
+            },
+            "optional": {
+                "region": _REGION_INPUTS["region"],
+                "outside": (list(PRESETS), {"default": "off",
+                                            "tooltip": "Preset applied outside the region."}),
+            },
+        }
+
+    def build(self, sampler, preset, save_log=True, region=None, outside="off"):
+        return FlinchDensityGuidance().build(
+            sampler, PRESETS[preset], "image_equivalent", 1.0, 0.97, round(SIGMA_LOGSNR_1, 4),
+            False, False, save_log=save_log, region=region, outside_quantile=PRESETS[outside],
+        )
+
+
+class FlinchCompare:
+    """Stack two frame batches side by side with labels, for same-length A/B playback."""
+
+    CATEGORY = _CATEGORY
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "build"
+    DESCRIPTION = "Frame-by-frame side-by-side (or top/bottom) view of two renders with labels."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "image_a": ("IMAGE",),
+            "image_b": ("IMAGE",),
+            "label_a": ("STRING", {"default": "baseline"}),
+            "label_b": ("STRING", {"default": "flinch"}),
+            "layout": (["horizontal", "vertical"], {"default": "horizontal"}),
+        }}
+
+    def build(self, image_a, image_b, label_a, label_b, layout):
+        from .flinch.compare import side_by_side
+
+        return (side_by_side(image_a, image_b, label_a, label_b, layout),)
 
 
 class FlinchStochasticDensitySampler:
@@ -152,10 +289,14 @@ NODE_CLASS_MAPPINGS = {
     "FlinchDensityGuidance": FlinchDensityGuidance,
     "FlinchStochasticDensitySampler": FlinchStochasticDensitySampler,
     "FlinchPriorGuidance": FlinchPriorGuidance,
+    "FlinchDetail": FlinchDetail,
+    "FlinchCompare": FlinchCompare,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "FlinchDensityGuidance": "Flinch Density Guidance (detail control)",
     "FlinchStochasticDensitySampler": "Flinch Stochastic Density Sampler",
     "FlinchPriorGuidance": "Flinch Prior Guidance (baseline)",
+    "FlinchDetail": "Flinch Detail (simple)",
+    "FlinchCompare": "Flinch Compare (side by side)",
 }
