@@ -186,6 +186,9 @@ def sample_stochastic_density_guidance(
         sf, snf = float(sigma), float(sigma_next)
         den = model(x, sigma * s_in, **extra_args)
         mask = effective_mask(model, sigma * s_in, extra_args)
+        if noise.active(sf, snf):
+            # probe calls below may reuse the model's output buffer
+            den = den.clone()
 
         guide = cfg.z != 0.0 and cfg.active(sf) and 0.0 < sf < 1.0
         use_noise = noise.active(sf, snf)
@@ -243,3 +246,21 @@ def _no_quantile(cfg: GuidanceConfig) -> GuidanceConfig:
     from dataclasses import replace
 
     return replace(cfg, quantile=0.5)
+
+
+def wrap_with_prior_guidance(base: SamplerFn, factor: float) -> SamplerFn:
+    """Scale the start noise by ``factor`` before running ``base`` (pure-noise starts only)."""
+
+    def guided(model, x, sigmas, extra_args=None, callback=None, disable=None, **kwargs):
+        check_flow_model(model)
+        if factor != 1.0:
+            if len(sigmas) < 2 or float(sigmas[0]) < 0.999:
+                raise RuntimeError(
+                    "Flinch Prior Guidance needs a full denoise from sigma 1 (text-to-video); "
+                    f"got a start sigma of {float(sigmas[0]):.4f}."
+                )
+            x = x * factor
+        return base(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, **kwargs)
+
+    return guided
+

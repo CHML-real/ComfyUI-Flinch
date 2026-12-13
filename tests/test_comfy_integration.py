@@ -130,3 +130,12 @@ def test_stochastic_sampler_refuses_easycache():
                          noise_sigma_hi=0.9, noise_sigma_lo=0.4, num_probes=1, fd_eta=0.01)[0]
     with pytest.raises(RuntimeError, match="EasyCache"):
         _run(sampler, model_options={"transformer_options": {"easycache": object()}})
+
+
+def test_prior_guidance_node_is_neutral_at_half_and_changes_result_otherwise():
+    node = flinch_nodes.FlinchPriorGuidance()
+    ref, calls_ref = _run(comfy.samplers.sampler_object("euler"))
+    same, calls = _run(node.build(comfy.samplers.sampler_object("euler"), 0.5, "image_equivalent")[0])
+    assert torch.equal(ref, same) and calls == calls_ref
+    other, _ = _run(node.build(comfy.samplers.sampler_object("euler"), 0.8, "paper_exact")[0])
+    assert not torch.equal(ref, other)

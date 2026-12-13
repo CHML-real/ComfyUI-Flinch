@@ -5,7 +5,8 @@ ComfyUI HTTP API, then measures each result:
 
 * png_kb: mean PNG size per frame (detail proxy; the paper correlates log-density with PNG size)
 * lap_var: mean variance of the Laplacian per frame (sharpness / high-frequency energy)
-* flicker: mean absolute difference between consecutive frames (temporal stability)
+* frame_mae: mean absolute difference between consecutive frames. It includes real motion,
+  so it is not a flicker measure by itself; compare arms of the same prompt and seed only.
 
 Writes results.csv and a contact sheet (middle frame of each variant, left to right).
 
@@ -38,6 +39,11 @@ def workflow(a: argparse.Namespace, seed: int, variant: dict, prefix: str) -> di
             "per_frame": variant.get("per_frame", False), "normalize_noise": False,
         },
     }
+    if variant.get("prior") is not None:
+        sampler_node = {
+            "class_type": "FlinchPriorGuidance",
+            "inputs": {"sampler": ["10", 0], "norm_quantile": variant["prior"], "scale": a.scale},
+        }
     if variant.get("stochastic"):
         sampler_node = {
             "class_type": "FlinchStochasticDensitySampler",
@@ -117,7 +123,7 @@ def metrics(paths: list[Path]) -> dict:
             flick.append(float(np.abs(g - prev).mean()))
         prev = g
     return {"frames": len(paths), "png_kb": float(np.mean(sizes)), "lap_var": float(np.mean(laps)),
-            "flicker": float(np.mean(flick)) if flick else float("nan")}
+            "frame_mae": float(np.mean(flick)) if flick else float("nan")}
 
 
 def main() -> None:
@@ -127,6 +133,8 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--quantiles", type=float, nargs="+", default=[0.5, 0.4, 0.3, 0.6])
     ap.add_argument("--stochastic", action="store_true", help="also run the stochastic sampler (noise 0.3)")
+    ap.add_argument("--prior-quantiles", type=float, nargs="*", default=[],
+                    help="also run Prior Guidance arms (cost-free control); above 0.5 = larger noise norm")
     ap.add_argument("--scale", default="image_equivalent", choices=["image_equivalent", "paper_exact"])
     ap.add_argument("--prompt", default="A street musician plays violin in light rain at night, "
                     "neon reflections on wet pavement, close-up of hands and face, handheld camera")
@@ -134,8 +142,8 @@ def main() -> None:
     ap.add_argument("--unet", default="wan2.2_ti2v_5B_fp16.safetensors")
     ap.add_argument("--clip", default="umt5_xxl_fp8_e4m3fn_scaled.safetensors")
     ap.add_argument("--vae", default="wan2.2_vae.safetensors")
-    ap.add_argument("--width", type=int, default=832)
-    ap.add_argument("--height", type=int, default=480)
+    ap.add_argument("--width", type=int, default=1280, help="TI2V-5B native size is 1280x704")
+    ap.add_argument("--height", type=int, default=704)
     ap.add_argument("--length", type=int, default=49)
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--cfg", type=float, default=5.0)
@@ -144,6 +152,7 @@ def main() -> None:
     a = ap.parse_args()
 
     variants = [{"name": f"q{q:g}", "quantile": q} for q in a.quantiles]
+    variants += [{"name": f"prior{p:g}", "quantile": 0.5, "prior": p} for p in a.prior_quantiles]
     if a.stochastic:
         variants += [{"name": f"sdg_q{q:g}", "quantile": q, "stochastic": True, "noise": 0.3} for q in a.quantiles]
 
@@ -157,7 +166,9 @@ def main() -> None:
             hist = wait(a.server, queue(a.server, workflow(a, seed, v, prefix)))
             paths = frames_of(a.output_dir, hist)
             m = metrics(paths)
-            rows.append({"seed": seed, "variant": v["name"], "seconds": round(time.time() - t0, 1), **m})
+            rows.append({"seed": seed, "variant": v["name"], "scale": a.scale, "width": a.width,
+                         "height": a.height, "length": a.length, "steps": a.steps, "cfg": a.cfg,
+                         "seconds": round(time.time() - t0, 1), **m})
             print(rows[-1], flush=True)
             mids.append(Image.open(paths[len(paths) // 2]).convert("RGB"))
         w, h = mids[0].size

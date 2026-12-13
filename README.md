@@ -7,7 +7,7 @@ Built on Density Guidance (Karczewski, Heinonen, Garg, ICML 2025) and on
 [flowdiv](https://github.com/CHML-real/flowdiv), which supplies forward-only estimates of the
 denoiser Jacobian trace (no backpropagation).
 
-> Status: 0.1.0, pre-alpha. The math is verified on an exact Gaussian flow and the nodes run
+> Status: 0.1.1, pre-alpha. The math is verified on an exact Gaussian flow and the nodes run
 > through real ComfyUI sampler code (tests below). **The effect on real video models is not yet
 > measured** — see `docs/dev/verification.md` E6. No quality claim is made until it passes.
 
@@ -38,7 +38,14 @@ does not move the log-density. Extra cost: `num_probes` model calls per step ins
 Refuses to run with stateful patches (EasyCache, MagCache, TeaCache, APG with momentum), whose
 state the extra calls would corrupt.
 
-Both nodes accept flow-matching models only (ComfyUI `CONST`, noise scale 1).
+### Flinch Prior Guidance (baseline)
+
+`SAMPLER -> SAMPLER`. Scales the start noise norm by a chi-quantile factor (Prior Guidance,
+Section 3 of the paper). No extra cost. Provided as the cost-free control for experiments.
+Note the direction: here `norm_quantile` **above** 0.5 means a larger noise norm (the paper
+links it to more detail); 0.5 = off. Text-to-video (sigma 1 start) only.
+
+All nodes accept flow-matching models only (ComfyUI `CONST`, noise scale 1).
 
 ## Install
 
@@ -64,7 +71,8 @@ Run `pytest -q` (CPU). Set `COMFYUI_PATH` to a ComfyUI checkout to also run the 
 
 Real-model A/B: `scripts/ab_density.py` queues the same prompt and seed with several quantiles
 on a running ComfyUI and reports PNG size per frame, Laplacian variance and frame-to-frame
-difference, plus a side-by-side contact sheet.
+difference (`frame_mae`, includes real motion), plus a side-by-side contact sheet.
+`--prior-quantiles 0.7` adds Prior Guidance arms.
 
 ## License
 

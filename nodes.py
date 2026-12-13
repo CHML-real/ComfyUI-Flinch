@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import functools
 
-from .flinch.density import D_REF, SIGMA_LOGSNR_1, GuidanceConfig
-from .flinch.samplers import NoiseConfig, sample_stochastic_density_guidance, wrap_with_density_guidance
+from .flinch.density import D_REF, SIGMA_LOGSNR_1, GuidanceConfig, prior_guidance_factor
+from .flinch.samplers import (
+    NoiseConfig,
+    sample_stochastic_density_guidance,
+    wrap_with_density_guidance,
+    wrap_with_prior_guidance,
+)
 
 _CATEGORY = "sampling/custom_sampling/flinch"
 
@@ -106,12 +111,51 @@ class FlinchStochasticDensitySampler:
         return (comfy.samplers.KSAMPLER(fn),)
 
 
+class FlinchPriorGuidance:
+    """Baseline for experiments: scale the start noise norm (Prior Guidance, paper Section 3).
+
+    Zero extra cost. Used as the cost-free control against density guidance.
+    """
+
+    CATEGORY = _CATEGORY
+    RETURN_TYPES = ("SAMPLER",)
+    FUNCTION = "build"
+    DESCRIPTION = ("Scales the start noise by a chi-quantile factor. Above 0.5 = larger noise norm "
+                   "(the paper links this to more detail); 0.5 = off. Text-to-video (sigma 1 start) only.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "sampler": ("SAMPLER",),
+            "norm_quantile": ("FLOAT", {"default": 0.5, "min": 0.01, "max": 0.99, "step": 0.01,
+                                        "tooltip": "Note the direction: here ABOVE 0.5 means more detail, "
+                                                   "unlike the density guidance quantile."}),
+            "scale": (["image_equivalent", "paper_exact"], {"default": "image_equivalent"}),
+        }}
+
+    def build(self, sampler, norm_quantile, scale):
+        import comfy.samplers
+
+        if scale == "paper_exact":
+            def fn(model, x, sigmas, extra_args=None, callback=None, disable=None, **kw):
+                factor = prior_guidance_factor(x[0].numel(), norm_quantile, "paper_exact")
+                inner = wrap_with_prior_guidance(sampler.sampler_function, factor)
+                return inner(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, **kw)
+        else:
+            fn = wrap_with_prior_guidance(sampler.sampler_function,
+                                          prior_guidance_factor(D_REF, norm_quantile, "image_equivalent"))
+        return (comfy.samplers.KSAMPLER(fn, extra_options=dict(sampler.extra_options),
+                                        inpaint_options=dict(sampler.inpaint_options)),)
+
+
 NODE_CLASS_MAPPINGS = {
     "FlinchDensityGuidance": FlinchDensityGuidance,
     "FlinchStochasticDensitySampler": FlinchStochasticDensitySampler,
+    "FlinchPriorGuidance": FlinchPriorGuidance,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "FlinchDensityGuidance": "Flinch Density Guidance (detail control)",
     "FlinchStochasticDensitySampler": "Flinch Stochastic Density Sampler",
+    "FlinchPriorGuidance": "Flinch Prior Guidance (baseline)",
 }

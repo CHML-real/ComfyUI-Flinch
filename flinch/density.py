@@ -180,3 +180,29 @@ def projected_noise(z: torch.Tensor, eps: torch.Tensor, cfg: GuidanceConfig) -> 
     zz = z.to(torch.float32)
     coef = (zz * e).sum(dim=dims, keepdim=True) / e.square().sum(dim=dims, keepdim=True).clamp_min(1e-12)
     return (zz - coef * e).to(z.dtype)
+
+
+def chi_quantile(dim: int, q: float) -> float:
+    """Quantile of a chi distribution with ``dim`` degrees of freedom (Wilson-Hilferty)."""
+    k = float(dim)
+    z = NormalDist().inv_cdf(q)
+    c = 1.0 - 2.0 / (9.0 * k) + z * math.sqrt(2.0 / (9.0 * k))
+    return math.sqrt(k * max(c, 0.0) ** 3)
+
+
+def prior_guidance_factor(dim: int, quantile: float, scale: Scale = "image_equivalent", d_ref: int = D_REF) -> float:
+    """Multiplier for the start noise in Prior Guidance (paper Section 3).
+
+    Higher ``quantile`` means a larger noise norm, i.e. lower log p_T, which the paper
+    links to more detail when score alignment holds. ``paper_exact`` moves the norm from
+    the chi median to the chi ``quantile`` of dimension ``dim``; its relative effect
+    shrinks like 1/sqrt(dim). ``image_equivalent`` uses the relative change of a
+    ``d_ref``-dimensional latent. Exactly 1.0 at quantile 0.5.
+    """
+    if not 0.0 < quantile < 1.0:
+        raise ValueError("quantile must be in (0, 1)")
+    if quantile == 0.5:
+        return 1.0
+    ref = dim if scale == "paper_exact" else d_ref
+    return chi_quantile(ref, quantile) / chi_median(ref)
+

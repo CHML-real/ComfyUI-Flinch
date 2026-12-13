@@ -178,3 +178,37 @@ def test_non_flow_models_are_refused():
 
     with pytest.raises(RuntimeError, match="flow-matching"):
         check_flow_model(Outer())
+
+
+def test_stochastic_sampler_survives_a_model_that_reuses_its_output_buffer(z):
+    buf = torch.empty_like(z)
+
+    def reusing(x, sigma, **kwargs):
+        return buf.copy_(model(x, sigma, **kwargs))
+
+    cfg = GuidanceConfig(quantile=0.4)
+    noise = NoiseConfig(strength=0.3)
+    fresh = sample_stochastic_density_guidance(model, z.clone(), SIG, {"seed": 1}, cfg=cfg, noise=noise)
+    shared = sample_stochastic_density_guidance(reusing, z.clone(), SIG, {"seed": 1}, cfg=cfg, noise=noise)
+    torch.testing.assert_close(shared, fresh)
+
+
+def test_prior_guidance_is_neutral_at_half_and_scales_the_noise(z):
+    from flinch import wrap_with_prior_guidance
+
+    base = euler(model, z.clone(), SIG)
+    assert dn.prior_guidance_factor(D, 0.5) == 1.0
+    assert torch.equal(wrap_with_prior_guidance(euler, 1.0)(model, z.clone(), SIG), base)
+    f_hi = dn.prior_guidance_factor(D, 0.7)
+    assert f_hi > 1.0 > dn.prior_guidance_factor(D, 0.3)
+    hi = wrap_with_prior_guidance(euler, f_hi)(model, z.clone(), SIG)
+    assert logp(hi).mean() < logp(base).mean()  # larger start norm -> lower log-density
+    with pytest.raises(RuntimeError, match="sigma 1"):
+        wrap_with_prior_guidance(euler, f_hi)(model, z.clone(), SIG[100:])
+
+
+def test_chi_quantile_matches_reference_values():
+    # scipy.stats.chi.ppf(q, 16384) for q = 0.1, 0.5, 0.9: 127.0923, 127.9974, 128.9047
+    assert dn.chi_quantile(16384, 0.5) == pytest.approx(127.9974, abs=0.005)
+    assert dn.chi_quantile(16384, 0.1) == pytest.approx(127.0923, abs=0.005)
+    assert dn.chi_quantile(16384, 0.9) == pytest.approx(128.9047, abs=0.005)

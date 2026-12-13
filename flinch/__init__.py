@@ -6,6 +6,7 @@ from .samplers import (
     NoiseConfig,
     sample_stochastic_density_guidance,
     wrap_with_density_guidance,
+    wrap_with_prior_guidance,
 )
 
 __all__ = [
@@ -16,6 +17,7 @@ __all__ = [
     "NoiseConfig",
     "sample_stochastic_density_guidance",
     "wrap_with_density_guidance",
+    "wrap_with_prior_guidance",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
