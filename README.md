@@ -1,25 +1,70 @@
 # ComfyUI-Flinch
 
-ComfyUI nodes that measure how strongly a video diffusion model "flinches" when its input is
-nudged, while it samples, and use that to save renders: triage drafts before the expensive
-stage, profile step schedules once per model, pick the lightest quantization that keeps the
-model's behaviour, and re-generate only unstable regions.
+Samplers for flow-matching video models (Wan, LTX, HunyuanVideo, Z-Image) that change the
+result on purpose: **control the amount of detail by steering the sample's log-density**.
 
-Built on [flowdiv](https://github.com/CHML-real/flowdiv): forward-only finite-difference
-estimates with standard errors, no backpropagation, no change to the sampling trajectory.
+Built on Density Guidance (Karczewski, Heinonen, Garg, ICML 2025) and on
+[flowdiv](https://github.com/CHML-real/flowdiv), which supplies forward-only estimates of the
+denoiser Jacobian trace (no backpropagation).
 
-> Status: pre-alpha, design stage. No node is released yet.
-> Every benefit above is a hypothesis until its experiment passes
-> (see `docs/dev/verification.md`). Results, including negative ones, will be published.
+> Status: 0.1.0, pre-alpha. The math is verified on an exact Gaussian flow and the nodes run
+> through real ComfyUI sampler code (tests below). **The effect on real video models is not yet
+> measured** — see `docs/dev/verification.md` E6. No quality claim is made until it passes.
 
-## Compatibility at a glance
+## Nodes
 
-| Expected to work (stateless by source review; to be verified by run E0) | Blocked for now (detected, measurement refused, sampling untouched) |
+### Flinch Density Guidance (detail control)
+
+`SAMPLER -> SAMPLER`. Wraps any ODE sampler (euler, dpmpp_2m, ...). Inside every model call it
+rescales the score so the sample's log-density moves up or down.
+
+- `quantile` < 0.5: lower log-density, more detail. > 0.5: smoother. **0.5 = off**: output is
+  bit-identical to the input sampler.
+- No extra model calls. Works together with caches (EasyCache, MagCache, TeaCache).
+- `scale = image_equivalent` (default) keeps the per-element strength of the paper's 512px image
+  experiments regardless of latent size. `paper_exact` uses the paper's formula, which becomes
+  very weak for large video latents (effect shrinks like 1/sqrt(D)).
+- `quantile` is a strength knob, not a calibrated quantile of the final log-density.
+- Applied for `sigma_stop <= sigma <= sigma_start` (default 0.3775 to 0.97; the paper stops at
+  log SNR = 1).
+- `per_frame`: separate strength per latent frame.
+- Inpainting / Differential Diffusion: only the region being generated is changed.
+
+### Flinch Stochastic Density Sampler
+
+`-> SAMPLER`. Euler–Maruyama sampler that adds noise orthogonal to the score inside a sigma
+window and corrects the drift with the Laplacian of log p (estimated by flowdiv) so the noise
+does not move the log-density. Extra cost: `num_probes` model calls per step inside the window.
+Refuses to run with stateful patches (EasyCache, MagCache, TeaCache, APG with momentum), whose
+state the extra calls would corrupt.
+
+Both nodes accept flow-matching models only (ComfyUI `CONST`, noise scale 1).
+
+## Install
+
+```
+cd ComfyUI/custom_nodes
+git clone https://github.com/CHML-real/ComfyUI-Flinch
+pip install -r ComfyUI-Flinch/requirements.txt
+```
+
+Use with `SamplerCustomAdvanced`: `KSamplerSelect -> Flinch Density Guidance -> sampler`.
+
+## Verification so far
+
+| Check | Result |
 |---|---|
-| Core samplers incl. ancestral / SDE, CFG variants, Differential Diffusion, context windows, GGUF, fp16/bf16 | EasyCache / LazyCache, MagCache, TeaCache, APG with momentum, WanVideoWrapper |
+| quantile 0.5 reproduces the input sampler bit for bit, same number of model calls | pass (toy and real ComfyUI code, euler and dpmpp_2m) |
+| log-density shift matches the continuous-time prediction `0.5 * Q * Δλ` | within 3% at 400 steps (exact Gaussian flow) |
+| log-density is monotone in quantile | pass |
+| stochastic sampler keeps the log-density while changing the sample | shift < 0.1 sd; without the flowdiv Laplacian correction the same noise moves it by > 5 sd |
+| region outside the inpaint / Differential Diffusion mask unchanged | bit-identical |
 
-Each supported combination is checked by a compatibility run: probing on vs off must give
-bit-identical model outputs at every call.
+Run `pytest -q` (CPU). Set `COMFYUI_PATH` to a ComfyUI checkout to also run the integration tests.
+
+Real-model A/B: `scripts/ab_density.py` queues the same prompt and seed with several quantiles
+on a running ComfyUI and reports PNG size per frame, Laplacian variance and frame-to-frame
+difference, plus a side-by-side contact sheet.
 
 ## License
 
