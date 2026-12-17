@@ -115,4 +115,6 @@ difference (`frame_mae`, includes real motion), plus a side-by-side contact shee
 
 ## License
 
-MIT
+CHML Restricted License (Korea Exclusion) v1.0 — see [LICENSE](LICENSE).
+Use by nationals and legal entities of the Republic of Korea is not permitted, except for the author, Chaemun Lee (이채문).
+Versions released before 2026-12-17 remain under the MIT License.

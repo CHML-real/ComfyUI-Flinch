@@ -1,21 +1,53 @@
-MIT License
+CHML Restricted License (Korea Exclusion) v1.0
 
-Copyright (c) 2026 Chaemun Lee
+Copyright (c) 2026 Chaemun Lee (이채문)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any Eligible Person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the
+following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Excluded Persons. No rights of any kind are granted under this license
+   to, and the Software may not be used, copied, modified, merged,
+   published, distributed, sublicensed, or sold by or on behalf of:
+     (a) any natural person who holds the nationality of the Republic of
+         Korea; or
+     (b) any corporation, organization, or other legal entity established
+         under the laws of the Republic of Korea.
+   An "Eligible Person" is any person or entity not listed above.
+
+2. Author Exception. Notwithstanding Section 1, the copyright holder and
+   author of the Software, Chaemun Lee (이채문), is not an Excluded Person
+   and retains all rights in the Software without restriction.
+
+3. Sublicensing. Any sublicense or redistribution must include this
+   license in full, including Sections 1 and 2, and may not grant rights
+   to any Excluded Person.
+
+4. Notice. The above copyright notice and this permission notice shall be
+   included in all copies or substantial portions of the Software.
+
+5. Prior Releases. This license applies to versions of the Software
+   released on or after 2026-12-17. Versions previously distributed under
+   the MIT License remain available under the terms of that license.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+---------------------------------------------------------------------------
+[한국어 요약 — 참고용이며, 해석상 차이가 있으면 위 영문이 우선합니다]
+
+- 본 소프트웨어는 대한민국 국적의 개인 및 대한민국 법률에 따라 설립된
+  법인·단체에게는 어떠한 권리도 허락되지 않으며, 이들은 본 소프트웨어를
+  사용·복제·수정·배포·판매할 수 없습니다.
+- 단, 제작자인 저작권자 이채문(Chaemun Lee)은 위 제한에서 제외되며 모든
+  권리를 보유합니다.
+- 2026-12-17 이전에 MIT 라이선스로 배포된 버전은 해당 라이선스를 따릅니다.
